@@ -49,7 +49,7 @@ flowchart LR
 - **Every hour costed:** labor, flight crews, fuel and maintenance by day, week or month, from a rate card with dated pay history, all downloadable as CSV.
 - **Secure by default:** Cognito roles enforced by the API, a separate read-only guest API with names removed, device identity taken from the MQTT topic, least-privilege IAM per function.
 - **Costs cents a month:** pay-per-use services only, and nothing runs until someone clicks, so an idle deployment costs next to nothing. Ten CloudWatch alarms (the free tier) watch every failure path.
-- **Stress-tested on AWS:** 100 simulated drones flying at once through IoT Core. It found the real limit, AWS's default of 10 concurrent Lambdas, and showed that a backlog delays positions but loses nothing. ([Stress test](#stress-test))
+- **Stress-tested on AWS until it broke:** up to 1,000 simulated drones flying at once through IoT Core. On AWS's default of 10 concurrent Lambdas the map fell behind from 50 drones; with 1,000 Lambdas it kept up to 250 drones and broke at 500 on one hot DynamoDB index key. ([Stress test](#stress-test))
 - **Tested and shipped continuously:** 254 .NET tests plus frontend tests on every push, then deploy and a smoke test against the live site.
 
 **Contents:** [Scope](#project-scope-a-saas-proof-of-concept) · [What it does](#what-it-does) · [Architecture](#architecture) · [Stress test](#stress-test) · [Design decisions](#design-decisions) · [Run it locally](#run-it-locally-no-aws-account-needed) · [Deploy](#deploy-to-aws) · [Why I built this](#why-i-built-this)
@@ -257,11 +257,11 @@ Here is a real one from the live demo: a supervisor triages a finding, the chang
 
 ## Stress test
 
-How many drones can fly at once before the map falls behind? The simulator's swarm mode flies a ramp of drones through the real AWS stack: 10 at once, then 50, then 100, two minutes each. Every drone publishes a position every 400 ms to IoT Core over HTTPS, exactly like a real drone, so the whole path runs: topic rule, ingest Lambda, DynamoDB, the stream consumers and live push. The drones report no findings, so nobody gets paged. Meanwhile two simulated viewers read the public API once a second and record how old each drone's position is when they see it: the end-to-end lag from drone to screen, including up to one 400 ms gap between reports.
+How many drones can fly at once before the map falls behind? The simulator's swarm mode flies a ramp of drones through the real AWS stack, two minutes per step, each step adding drones to the ones already flying. Every drone publishes a position every 400 ms to IoT Core over HTTPS, exactly like a real drone, so the whole path runs: topic rule, ingest Lambda, DynamoDB, the stream consumers and live push. The drones report no findings, so nobody gets paged. Meanwhile two simulated viewers read the public API once a second and record how old each drone's position is when they see it: the end-to-end lag from drone to screen, including up to one 400 ms gap between reports.
 
-![Position age seen by a viewer, second by second: under a second with 10 drones, creeping up with 50, and 4 s typical and over 20 s for the slowest with 100, still climbing after landing while ingest catches up](docs/stress-test/position-age.png)
+![Position age seen by a viewer, second by second, in two runs. With 10 Lambdas: under a second with 10 drones, creeping up with 50, 4 s typical and over 20 s for the slowest with 100. With 1,000 Lambdas: flat under a second through 100 and 250 drones, then climbing from 500 and rising about a second every second with 1,000 and after landing](docs/stress-test/position-age.png)
 
-**First run, on AWS's default of 10 Lambdas running at once** (the account limit, shared by every function):
+**First run, on AWS's default of 10 Lambdas running at once** (the account limit, shared by every function), 10 → 50 → 100 drones:
 
 | Drones in the air | Messages/s | Publish to IoT Core, p95 | Position age p50 / p95 / max | Viewer reads refused (503) |
 |---|---|---|---|---|
@@ -276,7 +276,24 @@ What it showed:
 - **Late, not lost.** The IoT rule invokes ingest asynchronously, so throttled messages wait in Lambda's own queue and are retried. At 100 drones positions fell up to 35 s behind, and after the drones landed the map kept showing them flying for another minute while ingest caught up, and none was lost. The browser keeps the last positions it has when a refetch fails, so the map freezes instead of breaking.
 - **What CloudWatch saw.** Ingest ran at the full 10 for most of the run and was throttled 8,880 times. The API was throttled 458 times, each one a 503 to a visitor (signed in or not), and the two stream consumers fell up to 30 s behind. A drone's position only ever moves forward in time, so the map shows the newest position that got through, while older retried messages kept trickling in behind it: the slowest waited almost 12 minutes in Lambda's queue. Lambda dropped none: all 38,055 messages IoT Core matched were processed, and all 100 missions completed.
 
-Next: the same run after raising the account limit to 1,000, to see where it bends once ingest can scale out. The raw data for each run is in [`docs/stress-test/`](docs/stress-test/).
+**Second run, with the account limit raised to 1,000 Lambdas**, 100 → 250 → 500 → 1,000 drones:
+
+| Drones in the air | Messages/s | Publish to IoT Core, p95 | Position age p50 / p95 / max | Viewer reads refused (503) |
+|---|---|---|---|---|
+| 100 | 196 | 107 ms | 0.5 s / 0.7 s / 1.8 s | 0 of 278 |
+| 250 | 492 | 108 ms | 0.5 s / 0.7 s / 1.1 s | 0 of 314 |
+| 500 | 984 | 109 ms | 15 s / 32 s / 40 s | 0 of 307 |
+| 1,000 | 1,936 | 111 ms | 71 s / 93 s / 98 s | 0 of 308 |
+
+What it showed:
+
+- **Raising the limit fixed the first bottleneck.** 100 drones that were up to 35 s behind are now half a second behind, and 250 drones are too. Ingest needed only about 50 Lambdas at once for 250 drones, and the API was never refused again.
+- **The next wall is one hot DynamoDB key.** Each position rewrites the drone's state item, and that item is also in a secondary index under a single key (`GSI1PK = "DRONE"`) so the map can list every drone. Every message from every drone therefore lands on the same index partition, and a partition takes roughly 1,000 writes a second. At 250 drones (about 500 msg/s) it held. At 500 (about 1,000 msg/s) the index started throttling the same minute, then about 60,000 times a minute. Index throttling blocks the table write too.
+- **More Lambdas made it worse, not better.** Each throttled write is retried by the SDK, so ingest calls took up to 5 s and ingest climbed to 999 Lambdas at once, the whole new limit, all waiting on the same partition. Lambda's own queue held messages for up to 4 minutes.
+- **This time some data was lost.** 56,868 ingest calls failed after the SDK's retries, Lambda retried them twice more, and 1,370 messages were finally dropped. Ten drones never flew because their mission couldn't be saved. IoT Core still never blinked: about 433,000 messages accepted at a 111 ms p95.
+- **The test found a second limit: the map lists at most 200 drones.** The drone list asks the same index for 200 items, so above 200 the map shows only the 200 highest IDs (the viewers' samples are that fixed slice, which still measures the shared ingest path).
+
+What I'd change: keep the fast-changing position in its own item that isn't indexed, so a position write touches one partition per drone; keep the indexed drone item for things that rarely change; and page the drone list, or ask only for drones in view, instead of capping it. A per-function concurrency cap on ingest would also stop a flood from spending the whole account limit on retries. The raw data for each run is in [`docs/stress-test/`](docs/stress-test/).
 
 Run it yourself (it adds one mission per drone, named `LOAD-001` and up):
 
@@ -284,10 +301,12 @@ Run it yourself (it adds one mission per drone, named `LOAD-001` and up):
 # Locally, against the in-memory API:
 dotnet run --project tools/GridSafety.Simulator -- --swarm 10,50,100 --api http://localhost:5080
 # On AWS, with an IAM user that has only the stack's LoadTestPolicyArn attached:
-AWS_PROFILE=gridsafety-loadtest dotnet run --project tools/GridSafety.Simulator -- --swarm 10,50,100 --aws \
+AWS_PROFILE=gridsafety-loadtest dotnet run --project tools/GridSafety.Simulator -- --swarm 100,250,500,1000 --aws \
   --table <TableName output> --site <SiteUrl output>
 python scripts/stress-metrics.py artifacts/stress/<run>      # the AWS side, from CloudWatch (read-only)
-python scripts/stress-chart.py chart.png "Run=artifacts/stress/<run>"
+python scripts/stress-chart.py chart.png "Before=docs/stress-test/before" "After=artifacts/stress/<run>"
+# Afterwards, take the load-test drones off the map (their missions stay):
+AWS_PROFILE=gridsafety-loadtest dotnet run --project tools/GridSafety.Simulator -- --clear-drones 1000 --aws --table <TableName output>
 ```
 
 ## Design decisions

@@ -93,9 +93,9 @@ export function AboutDialog({ onClose, tour = false }: { onClose(): void; /** Op
           <section>
             <h3>Stress-tested</h3>
             <p className="about-text">
-              100 simulated drones flying at once, every message through AWS IoT Core like a real drone. On AWS's default
-              of 10 Lambdas running at once, positions stayed under a second old with 10 drones and fell up to 35 seconds
-              behind with 100, but no message was lost.{' '}
+              Up to 1,000 simulated drones flying at once, every message through AWS IoT Core like a real drone, ramped
+              until it broke. On AWS's default of 10 Lambdas the map fell behind from 50 drones. With 1,000 Lambdas it
+              stayed under a second behind with 250 drones, then broke at 500 on a single hot DynamoDB index key.{' '}
               <a href={`${REPO}#stress-test`} target="_blank" rel="noopener noreferrer">Results and method ↗</a>
             </p>
           </section>
