@@ -338,6 +338,32 @@ public sealed class GridSafetyStack : Stack
             },
         });
 
+        // Stress test (tools/GridSafety.Simulator --swarm --aws): plans each load-test drone's mission straight into the table
+        // and publishes its telemetry like a real drone. Only mission rows, only LOAD-* drone topics. Attach it to a
+        // dedicated IAM user for the run and remove it afterwards; nothing here runs on its own.
+        var loadTestPolicy = new ManagedPolicy(this, "LoadTestPolicy", new ManagedPolicyProps
+        {
+            Description = "Lets the GridSafety stress test plan load-test missions and publish LOAD-* drone telemetry",
+            Statements = new[]
+            {
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "iot:Publish" },
+                    Resources = new[] { $"arn:{Partition}:iot:{Region}:{Account}:topic/gridsafety/drones/LOAD-*" },
+                }),
+                new PolicyStatement(new PolicyStatementProps { Actions = new[] { "iot:DescribeEndpoint" }, Resources = new[] { "*" } }),
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "dynamodb:PutItem" },
+                    Resources = new[] { table.TableArn },
+                    Conditions = new Dictionary<string, object>
+                    {
+                        ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION#*" } },
+                    },
+                }),
+            },
+        });
+
         // Outbox: table stream ─► EventBridge. Only entity META rows (missions, findings) produce events;
         // telemetry, drone shadows and idempotency records never invoke the publisher.
         var streamFn = NewFunction("StreamPublisher", $"{fn}StreamPublisher::HandleAsync", "functions", 512, new()
@@ -840,6 +866,11 @@ public sealed class GridSafetyStack : Stack
         {
             Value = simulatorPolicy.ManagedPolicyArn,
             Description = "Attach to the IAM user/role that runs tools/GridSafety.Simulator --aws",
+        });
+        new CfnOutput(this, "LoadTestPolicyArn", new CfnOutputProps
+        {
+            Value = loadTestPolicy.ManagedPolicyArn,
+            Description = "Attach to the IAM user that runs tools/GridSafety.Simulator --swarm --aws; detach after the run",
         });
         new CfnOutput(this, "DashboardUrl", new CfnOutputProps
         {

@@ -31,6 +31,16 @@ if (opts.Help)
           --seed <n>         Random seed for a reproducible flight
           --no-incidents     Skip the scripted corridor breach / altitude excursion
           --list             List the circuits (real OpenStreetMap lines) and exit
+
+        Stress test (one continuous ramp, one mission per drone, no findings):
+          --swarm <n,n,...>  Drones flying at once in each step, e.g. --swarm 10,50,100
+          --step-seconds <s> Length of each step (default 120)
+          --viewers <n>      Simulated browsers reading the guest API once a second (default 5 locally, 2 on AWS)
+          --aws              Write missions to --table and publish to IoT Core (needs LoadTestPolicyArn); viewers read --site
+          --table <name>     The stack's TableName output (with --aws)
+          --site <url>       The live site, e.g. https://gridsafety.example.com (with --aws)
+          --drain-seconds <s> Keep measuring after landing (default 60 on AWS, 5 locally)
+          --out <dir>        Where to write the results (default artifacts/stress/<time>)
         """);
     return 0;
 }
@@ -41,6 +51,8 @@ if (args.Contains("--list"))
         Console.WriteLine($"{c.Id,-18} {c.Name,-52} {(c.VoltageKv > 0 ? $"{c.VoltageKv,4} kV" : "   ? kV")}  {c.Structures.Count,3} structures  {c.LengthMeters / 1000:0.0} km");
     return 0;
 }
+
+if (args.Contains("--swarm")) return await Swarm.RunAsync(args, opts);
 
 var circuit = StaticCircuitCatalog.Instance.Find(opts.Circuit)
               ?? throw new ArgumentException($"Unknown circuit {opts.Circuit}");
