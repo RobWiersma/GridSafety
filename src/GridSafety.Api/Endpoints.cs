@@ -1,5 +1,7 @@
 using Amazon.S3;
 using Amazon.S3.Model;
+// AWSSDK.S3 has its own NotFoundException; ours is the domain one.
+using NotFoundException = GridSafety.Core.NotFoundException;
 using System.Security.Cryptography;
 using GridSafety.Core;
 using GridSafety.Core.Simulation;

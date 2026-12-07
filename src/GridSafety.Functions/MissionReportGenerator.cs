@@ -6,6 +6,8 @@ using Amazon.Lambda.CloudWatchEvents;
 using Amazon.Lambda.Core;
 using Amazon.S3;
 using Amazon.S3.Model;
+// AWSSDK.S3 has its own NotFoundException; ours is the domain one.
+using NotFoundException = GridSafety.Core.NotFoundException;
 using AWS.Lambda.Powertools.Logging;
 using AWS.Lambda.Powertools.Tracing;
 using GridSafety.Core;
