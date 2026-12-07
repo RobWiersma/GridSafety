@@ -5,10 +5,13 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
 using Amazon.IoT;
 using Amazon.IoT.Model;
 using Amazon.IotData;
 using Amazon.IotData.Model;
+using Amazon.S3;
+using Amazon.S3.Model;
 using GridSafety.Core;
 using GridSafety.Core.Simulation;
 
@@ -198,6 +201,94 @@ internal static class Swarm
             if (res.Attributes is { Count: > 0 }) Interlocked.Increment(ref removed);
         });
         Console.WriteLine($"Removed {removed} of {prefix}-001..{prefix}-{n:000} from the map; their missions stay.");
+        return 0;
+    }
+
+    /// <summary>
+    /// Deletes the load-test flights for good: every mission flown by a LOAD-nnn drone, its telemetry points and its S3
+    /// report. Other missions are never touched (the drone ID is checked on each one). Deletes the mission's META row last,
+    /// so an interrupted run can simply be run again. Use --dry-run first to see what it would delete.
+    /// </summary>
+    public static async Task<int> ClearMissionsAsync(string[] args, Options opts)
+    {
+        string? Val(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        var prefix = (Val("--prefix") ?? "LOAD") + "-";
+        var dryRun = args.Contains("--dry-run");
+        if (!opts.Aws || Val("--table") is not { } table || Val("--bucket") is not { } bucket)
+        {
+            Console.Error.WriteLine("Usage: --clear-missions --aws --table <TableName output> --bucket <ReportsBucket output> [--dry-run]");
+            return 1;
+        }
+        static AttributeValue S(string v) => new() { S = v };
+        using var db = new AmazonDynamoDBClient();
+        using var s3 = new AmazonS3Client();
+
+        var missions = new List<(string Pk, string? Report)>();
+        var kept = 0;
+        Dictionary<string, AttributeValue>? start = null;
+        do
+        {
+            var page = await db.QueryAsync(new QueryRequest
+            {
+                TableName = table,
+                IndexName = "GSI1",
+                KeyConditionExpression = "GSI1PK = :p",
+                ExpressionAttributeValues = new() { [":p"] = S("MISSION") },
+                ProjectionExpression = "PK, Doc",
+                ExclusiveStartKey = start,
+            });
+            foreach (var item in page.Items ?? [])
+            {
+                var doc = JsonSerializer.Deserialize<Mission>(item["Doc"].S, Json.Options)!;
+                if (doc.DroneId.StartsWith(prefix, StringComparison.Ordinal)) missions.Add((item["PK"].S, doc.ReportKey));
+                else kept++;
+            }
+            start = page.LastEvaluatedKey is { Count: > 0 } ? page.LastEvaluatedKey : null;
+        } while (start is not null);
+
+        Console.WriteLine($"{missions.Count} missions flown by {prefix}* drones ({missions.Count(m => m.Report is not null)} with a report); {kept} other missions stay.");
+        if (dryRun || missions.Count == 0) return 0;
+
+        long rows = 0, reports = 0, done = 0;
+        await Parallel.ForEachAsync(missions, new ParallelOptions { MaxDegreeOfParallelism = 6 }, async (m, ct) =>
+        {
+            // Telemetry first, the META row last: a mission stays findable until everything under it is gone.
+            var keys = new List<Dictionary<string, AttributeValue>>();
+            Dictionary<string, AttributeValue>? from = null;
+            do
+            {
+                var page = await db.QueryAsync(new QueryRequest
+                {
+                    TableName = table,
+                    KeyConditionExpression = "PK = :pk",
+                    ExpressionAttributeValues = new() { [":pk"] = S(m.Pk) },
+                    ProjectionExpression = "PK, SK",
+                    ExclusiveStartKey = from,
+                }, ct);
+                keys.AddRange((page.Items ?? []).Where(i => i["SK"].S != "META"));
+                from = page.LastEvaluatedKey is { Count: > 0 } ? page.LastEvaluatedKey : null;
+            } while (from is not null);
+            keys.Add(new() { ["PK"] = S(m.Pk), ["SK"] = S("META") });
+
+            foreach (var chunk in keys.Chunk(25))
+            {
+                var pending = chunk.Select(k => new WriteRequest { DeleteRequest = new DeleteRequest { Key = k } }).ToList();
+                for (var attempt = 0; pending.Count > 0; attempt++)
+                {
+                    if (attempt > 0) await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(5000, 100 * (1 << Math.Min(attempt, 6)))), ct);
+                    var res = await db.BatchWriteItemAsync(new BatchWriteItemRequest { RequestItems = new() { [table] = pending } }, ct);
+                    pending = res.UnprocessedItems is { } u && u.TryGetValue(table, out var left) ? left : [];
+                }
+            }
+            Interlocked.Add(ref rows, keys.Count);
+            if (m.Report is { } key)
+            {
+                await s3.DeleteObjectAsync(new DeleteObjectRequest { BucketName = bucket, Key = key }, ct);
+                Interlocked.Increment(ref reports);
+            }
+            if (Interlocked.Increment(ref done) % 50 == 0) Console.WriteLine($"  {done} of {missions.Count} missions, {Interlocked.Read(ref rows):N0} rows deleted");
+        });
+        Console.WriteLine($"Deleted {done} missions ({rows:N0} rows including telemetry) and {reports} reports.");
         return 0;
     }
 

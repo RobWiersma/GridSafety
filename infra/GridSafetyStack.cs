@@ -344,7 +344,7 @@ public sealed class GridSafetyStack : Stack
         // dedicated IAM user for the run and remove it afterwards; nothing here runs on its own.
         var loadTestPolicy = new ManagedPolicy(this, "LoadTestPolicy", new ManagedPolicyProps
         {
-            Description = "Lets the GridSafety stress test plan load-test missions and publish LOAD-* drone telemetry",
+            Description = "Lets the GridSafety stress test plan load-test missions, publish LOAD-* drone telemetry and clean up afterwards",
             Statements = new[]
             {
                 new PolicyStatement(new PolicyStatementProps
@@ -370,6 +370,33 @@ public sealed class GridSafetyStack : Stack
                     {
                         ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "DRONE#LOAD-*" } },
                     },
+                }),
+                // Clearing the load-test flights (--clear-missions): read missions and their telemetry, delete them and
+                // their reports. IAM can't tell a LOAD mission from a real one (mission IDs are random), so the tool checks
+                // each mission's drone ID; remove these three statements if the policy should only ever add load.
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "dynamodb:Query" },
+                    Resources = new[] { table.TableArn, $"{table.TableArn}/index/GSI1" },
+                    Conditions = new Dictionary<string, object>
+                    {
+                        // "MISSION" is the index's partition key, "MISSION#<id>" the table's.
+                        ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION", "MISSION#*" } },
+                    },
+                }),
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "dynamodb:BatchWriteItem", "dynamodb:DeleteItem" },
+                    Resources = new[] { table.TableArn },
+                    Conditions = new Dictionary<string, object>
+                    {
+                        ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION#*" } },
+                    },
+                }),
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "s3:DeleteObject" },
+                    Resources = new[] { reports.ArnForObjects("reports/*") },
                 }),
             },
         });

@@ -42,6 +42,8 @@ if (opts.Help)
           --drain-seconds <s> Keep measuring after landing (default 60 on AWS, 5 locally)
           --out <dir>        Where to write the results (default artifacts/stress/<time>)
           --clear-drones <n> After a run: remove LOAD-001..n from the map (their missions stay). With --aws and --table
+          --clear-missions   Delete every LOAD-* mission for good, with its telemetry and S3 report. With --aws, --table
+                             and --bucket <ReportsBucket output>; add --dry-run to only count them
         """);
     return 0;
 }
@@ -53,6 +55,7 @@ if (args.Contains("--list"))
     return 0;
 }
 
+if (args.Contains("--clear-missions")) return await Swarm.ClearMissionsAsync(args, opts);
 if (args.Contains("--clear-drones")) return await Swarm.ClearDronesAsync(args, opts);
 if (args.Contains("--swarm")) return await Swarm.RunAsync(args, opts);
 
