@@ -377,12 +377,18 @@ public sealed class GridSafetyStack : Stack
                 new PolicyStatement(new PolicyStatementProps
                 {
                     Actions = new[] { "dynamodb:Query" },
-                    Resources = new[] { table.TableArn, $"{table.TableArn}/index/GSI1" },
+                    Resources = new[] { table.TableArn },
                     Conditions = new Dictionary<string, object>
                     {
-                        // "MISSION" is the index's partition key, "MISSION#<id>" the table's.
-                        ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION", "MISSION#*" } },
+                        ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION#*" } },
                     },
+                }),
+                // dynamodb:LeadingKeys doesn't match an index query, so listing missions on GSI1 can't be narrowed to
+                // GSI1PK = MISSION. It's read-only, and the same list is public through the guest API.
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "dynamodb:Query" },
+                    Resources = new[] { $"{table.TableArn}/index/GSI1" },
                 }),
                 new PolicyStatement(new PolicyStatementProps
                 {
