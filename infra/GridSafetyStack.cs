@@ -339,7 +339,8 @@ public sealed class GridSafetyStack : Stack
         });
 
         // Stress test (tools/GridSafety.Simulator --swarm --aws): plans each load-test drone's mission straight into the table
-        // and publishes its telemetry like a real drone. Only mission rows, only LOAD-* drone topics. Attach it to a
+        // and publishes its telemetry like a real drone; --clear-drones removes the LOAD-* drones' map positions afterwards.
+        // Only mission rows, LOAD-* drone rows and LOAD-* drone topics. Attach it to a
         // dedicated IAM user for the run and remove it afterwards; nothing here runs on its own.
         var loadTestPolicy = new ManagedPolicy(this, "LoadTestPolicy", new ManagedPolicyProps
         {
@@ -359,6 +360,15 @@ public sealed class GridSafetyStack : Stack
                     Conditions = new Dictionary<string, object>
                     {
                         ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION#*" } },
+                    },
+                }),
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "dynamodb:DeleteItem" },
+                    Resources = new[] { table.TableArn },
+                    Conditions = new Dictionary<string, object>
+                    {
+                        ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "DRONE#LOAD-*" } },
                     },
                 }),
             },

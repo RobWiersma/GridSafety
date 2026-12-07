@@ -41,6 +41,7 @@ if (opts.Help)
           --site <url>       The live site, e.g. https://gridsafety.example.com (with --aws)
           --drain-seconds <s> Keep measuring after landing (default 60 on AWS, 5 locally)
           --out <dir>        Where to write the results (default artifacts/stress/<time>)
+          --clear-drones <n> After a run: remove LOAD-001..n from the map (their missions stay). With --aws and --table
         """);
     return 0;
 }
@@ -52,6 +53,7 @@ if (args.Contains("--list"))
     return 0;
 }
 
+if (args.Contains("--clear-drones")) return await Swarm.ClearDronesAsync(args, opts);
 if (args.Contains("--swarm")) return await Swarm.RunAsync(args, opts);
 
 var circuit = StaticCircuitCatalog.Instance.Find(opts.Circuit)

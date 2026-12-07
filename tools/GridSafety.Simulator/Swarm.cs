@@ -163,6 +163,41 @@ internal static class Swarm
         await File.WriteAllTextAsync(Path.Combine(outDir, "window.txt"),
             $"{DateTimeOffset.UtcNow - clock.Elapsed:yyyy-MM-ddTHH:mm:ssZ} {DateTimeOffset.UtcNow:yyyy-MM-ddTHH:mm:ssZ}\n");
         Console.WriteLine($"Wrote summary.csv, timeline.csv and window.txt to {outDir}");
+        if (opts.Aws)
+            Console.WriteLine($"Once the backlog has drained, take the drones off the map with --clear-drones {steps[^1]} --aws --table {table}");
+        return 0;
+    }
+
+    /// <summary>
+    /// Removes the load-test drones' map positions (their DRONE#LOAD-nnn STATE rows) after a run; their missions stay in
+    /// the history. Run it once the run's backlog has drained: a late retried message would put a drone back.
+    /// </summary>
+    public static async Task<int> ClearDronesAsync(string[] args, Options opts)
+    {
+        string? Val(string name) => Array.IndexOf(args, name) is var i and >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        var prefix = Val("--prefix") ?? "LOAD";
+        if (!opts.Aws || Val("--table") is not { } table || !int.TryParse(Val("--clear-drones"), out var n) || n is < 1 or > 1000)
+        {
+            Console.Error.WriteLine("Usage: --clear-drones <count> --aws --table <TableName output> (locally, restarting the API clears them)");
+            return 1;
+        }
+        using var db = new AmazonDynamoDBClient();
+        var removed = 0;
+        await Parallel.ForEachAsync(Enumerable.Range(1, n), new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (i, ct) =>
+        {
+            var res = await db.DeleteItemAsync(new Amazon.DynamoDBv2.Model.DeleteItemRequest
+            {
+                TableName = table,
+                Key = new()
+                {
+                    ["PK"] = new Amazon.DynamoDBv2.Model.AttributeValue { S = $"DRONE#{prefix}-{i:000}" },
+                    ["SK"] = new Amazon.DynamoDBv2.Model.AttributeValue { S = "STATE" },
+                },
+                ReturnValues = Amazon.DynamoDBv2.ReturnValue.ALL_OLD,
+            }, ct);
+            if (res.Attributes is { Count: > 0 }) Interlocked.Increment(ref removed);
+        });
+        Console.WriteLine($"Removed {removed} of {prefix}-001..{prefix}-{n:000} from the map; their missions stay.");
         return 0;
     }
 
