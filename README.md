@@ -49,9 +49,10 @@ flowchart LR
 - **Every hour costed:** labor, flight crews, fuel and maintenance by day, week or month, from a rate card with dated pay history, all downloadable as CSV.
 - **Secure by default:** Cognito roles enforced by the API, a separate read-only guest API with names removed, device identity taken from the MQTT topic, least-privilege IAM per function.
 - **Costs cents a month:** pay-per-use services only, and nothing runs until someone clicks, so an idle deployment costs next to nothing. Ten CloudWatch alarms (the free tier) watch every failure path.
+- **Stress-tested on AWS:** 100 simulated drones flying at once through IoT Core. It found the real limit, AWS's default of 10 concurrent Lambdas, and showed that a backlog delays positions but loses nothing. ([Stress test](#stress-test))
 - **Tested and shipped continuously:** 254 .NET tests plus frontend tests on every push, then deploy and a smoke test against the live site.
 
-**Contents:** [Scope](#project-scope-a-saas-proof-of-concept) · [What it does](#what-it-does) · [Architecture](#architecture) · [Design decisions](#design-decisions) · [Run it locally](#run-it-locally-no-aws-account-needed) · [Deploy](#deploy-to-aws) · [Why I built this](#why-i-built-this)
+**Contents:** [Scope](#project-scope-a-saas-proof-of-concept) · [What it does](#what-it-does) · [Architecture](#architecture) · [Stress test](#stress-test) · [Design decisions](#design-decisions) · [Run it locally](#run-it-locally-no-aws-account-needed) · [Deploy](#deploy-to-aws) · [Why I built this](#why-i-built-this)
 
 Built with **.NET 10 · ASP.NET Core Minimal APIs · AWS Lambda · IoT Core · DynamoDB · EventBridge (+ Scheduler) · SQS · SNS · S3 · Cognito · CloudFront · API Gateway WebSockets · X-Ray · AWS CDK (C#) · React 19 + TypeScript + Leaflet**.
 
@@ -249,10 +250,45 @@ Here is a real one from the live demo: a supervisor triages a finding, the chang
 | `src/GridSafety.Api` | ASP.NET Core Minimal API, which runs on Lambda and also locally with Kestrel |
 | `src/GridSafety.Functions` | Event handlers: DroneIngest, StreamPublisher, SlaScheduler, SlaEscalation, AlertNotifier, MissionReportGenerator, the live-push LiveConnections and LiveBroadcaster, plus the on-demand DemoFlight, which chains an outing's flights |
 | `tools/GridSafety.CircuitImport` | Pulls real power lines + towers from OpenStreetMap (Overpass API) and builds the circuit dataset |
-| `tools/GridSafety.Simulator` | A drone that flies a circuit, with scripted incidents, posting to the local API or publishing to IoT Core |
+| `tools/GridSafety.Simulator` | A drone that flies a circuit, with scripted incidents, posting to the local API or publishing to IoT Core; `--swarm` flies many at once for the [stress test](#stress-test) |
 | `web/` | React ops console: live map, findings, missions, schedule, resources and reports |
 | `infra/` | AWS CDK app in C# (~100 resources) |
 | `tests/GridSafety.Tests` | xUnit tests covering domain, ingest, events, SLA, paging, reports, OSM import, flight legs, scheduling, costs, staffing, live push and HTTP/RBAC (254 tests) |
+
+## Stress test
+
+How many drones can fly at once before the map falls behind? The simulator's swarm mode flies a ramp of drones through the real AWS stack: 10 at once, then 50, then 100, two minutes each. Every drone publishes a position every 400 ms to IoT Core over HTTPS, exactly like a real drone, so the whole path runs: topic rule, ingest Lambda, DynamoDB, the stream consumers and live push. The drones report no findings, so nobody gets paged. Meanwhile two simulated viewers read the public API once a second and record how old each drone's position is when they see it: the end-to-end lag from drone to screen, including up to one 400 ms gap between reports.
+
+![Position age seen by a viewer, second by second: under a second with 10 drones, creeping up with 50, and 4 s typical and over 20 s for the slowest with 100, still climbing after landing while ingest catches up](docs/stress-test/position-age.png)
+
+**First run, on AWS's default of 10 Lambdas running at once** (the account limit, shared by every function):
+
+| Drones in the air | Messages/s | Publish to IoT Core, p95 | Position age p50 / p95 / max | Viewer reads refused (503) |
+|---|---|---|---|---|
+| 10 | 20 | 104 ms | 0.4 s / 0.7 s / 0.8 s | 1 of 297 |
+| 50 | 99 | 106 ms | 0.9 s / 3.2 s / 7.8 s | 68 of 333 |
+| 100 | 198 | 107 ms | 3.9 s / 18 s / 35 s | 68 of 338 |
+
+What it showed:
+
+- **IoT Core never blinked.** Publishing took about 100 ms at every step and not one of 38,000 messages failed. The limit is entirely behind it.
+- **The bottleneck is the account's Lambda concurrency, not the code.** Each MQTT message invokes the ingest Lambda on its own, and this account, like many new ones, may run only 10 Lambdas at once across every function. From 50 drones on, ingest used all 10, so the API had none left for some viewer reads (CloudFront returned 503) and later messages waited their turn.
+- **Late, not lost.** The IoT rule invokes ingest asynchronously, so throttled messages wait in Lambda's own queue and are retried. At 100 drones positions fell up to 35 s behind, and after the drones landed the map kept showing them flying for another minute while ingest caught up, and none was lost. The browser keeps the last positions it has when a refetch fails, so the map freezes instead of breaking.
+- **What CloudWatch saw.** Ingest ran at the full 10 for most of the run and was throttled 8,880 times. The API was throttled 458 times, each one a 503 to a visitor (signed in or not), and the two stream consumers fell up to 30 s behind. A drone's position only ever moves forward in time, so the map shows the newest position that got through, while older retried messages kept trickling in behind it: the slowest waited 11.5 minutes in Lambda's queue. Lambda dropped none of them, and all 100 missions completed.
+
+Next: the same run after raising the account limit to 1,000, to see where it bends once ingest can scale out. The raw data for each run is in [`docs/stress-test/`](docs/stress-test/).
+
+Run it yourself (it adds one mission per drone, named `LOAD-001` and up):
+
+```bash
+# Locally, against the in-memory API:
+dotnet run --project tools/GridSafety.Simulator -- --swarm 10,50,100 --api http://localhost:5080
+# On AWS, with an IAM user that has only the stack's LoadTestPolicyArn attached:
+AWS_PROFILE=gridsafety-loadtest dotnet run --project tools/GridSafety.Simulator -- --swarm 10,50,100 --aws \
+  --table <TableName output> --site <SiteUrl output>
+python scripts/stress-metrics.py artifacts/stress/<run>      # the AWS side, from CloudWatch (read-only)
+python scripts/stress-chart.py chart.png "Run=artifacts/stress/<run>"
+```
 
 ## Design decisions
 

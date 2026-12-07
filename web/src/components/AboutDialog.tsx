@@ -91,6 +91,16 @@ export function AboutDialog({ onClose, tour = false }: { onClose(): void; /** Op
           </section>
 
           <section>
+            <h3>Stress-tested</h3>
+            <p className="about-text">
+              100 simulated drones flying at once, every message through AWS IoT Core like a real drone. On AWS's default
+              of 10 Lambdas running at once, positions stayed under a second old with 10 drones and fell up to 35 seconds
+              behind with 100, but no message was lost.{' '}
+              <a href={`${REPO}#stress-test`} target="_blank" rel="noopener noreferrer">Results and method ↗</a>
+            </p>
+          </section>
+
+          <section>
             <h3>Built with</h3>
             <ul className="about-chips about-chips-muted">
               {STACK.map((t) => <li key={t}>{t}</li>)}
