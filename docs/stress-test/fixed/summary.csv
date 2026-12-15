@@ -1,0 +1,6 @@
+phase,seconds,sent_ok,send_errors,msg_per_s,send_p50_ms,send_p95_ms,send_p99_ms,reads_ok,read_errors,read_p50_ms,read_p95_ms,position_age_p50_ms,position_age_p95_ms,position_age_max_ms
+100 drones,120,23545,0,196.2,96,106,137,251,0,365,903,525,771,2478
+250 drones,120,59212,0,493.4,97,107,122,281,0,349,608,541,798,1166
+500 drones,120,118171,0,984.8,98,108,122,261,0,407,684,606,880,1243
+1000 drones,120,236498,0,1970.8,97,108,121,221,0,564,1000,779,1126,1549
+after landing,61,0,0,0.0,0,0,0,102,2,554,686,0,0,0

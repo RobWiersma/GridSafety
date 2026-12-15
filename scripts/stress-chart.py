@@ -6,6 +6,8 @@ swarm ramps up. One panel per run (e.g. before and after raising the Lambda limi
     python scripts/stress-chart.py docs/stress-test/position-age.png "10 Lambdas=docs/stress-test/before"
     python scripts/stress-chart.py out.png "Before=docs/stress-test/before" "After=docs/stress-test/after"
 
+Runs: docs/stress-test/before (10 Lambdas), after (1,000 Lambdas), fixed (1,000 Lambdas, hot index key removed).
+
 Each run folder holds the simulator's timeline.csv. Needs matplotlib.
 """
 import csv
@@ -41,12 +43,16 @@ def smooth(xs, k=7):
     return out
 
 
-def steps(t, drones):
-    """(start, end, label) for each stretch with the same number of drones in the air."""
+def steps(t, drones, p50):
+    """(start, end, label) for each stretch with the same number of drones in the air. After landing there are only ages
+    to draw if positions were still arriving, i.e. ingest had a backlog."""
     spans, start = [], 0
     for i in range(1, len(t) + 1):
         if i == len(t) or drones[i] != drones[start]:
-            label = f"{drones[start]} drones" if drones[start] else "landed:\ningest still\ncatching up"
+            if drones[start]:
+                label = f"{drones[start]:,}\ndrones"
+            else:
+                label = "landed,\nstill\ncatching up" if any(p50[start + 10:i]) else "landed,\nno\nbacklog"
             spans.append((t[start], t[i - 1] + 1, label))
             start = i
     return spans
@@ -59,9 +65,9 @@ def main():
 
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "text.color": INK, "axes.labelcolor": MUTED,
                          "xtick.color": MUTED, "ytick.color": MUTED, "axes.edgecolor": GRID})
-    fig, axes = plt.subplots(1, len(data), figsize=(6.4 * len(data), 3.6), sharey=True, squeeze=False, dpi=150)
+    fig, axes = plt.subplots(1, len(data), figsize=(min(6.4 * len(data), 13.2), 3.8), sharey=True, squeeze=False, dpi=150)
     for ax, (name, (t, drones, p50, p95)) in zip(axes[0], data):
-        for i, (a, b, label) in enumerate(steps(t, drones)):
+        for i, (a, b, label) in enumerate(steps(t, drones, p50)):
             ax.axvspan(a, b, color=BANDS[i % 2], zorder=0, lw=0)
             ax.text((a + b) / 2, top * 0.97, label, ha="center", va="top", fontsize=8.5, color=MUTED)
         ax.plot(t, p95, color=P95, lw=2, label="p95 (1 in 20 positions is older)")
@@ -75,7 +81,7 @@ def main():
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
     axes[0][0].set_ylabel("position age seen by a viewer (s)")
-    axes[0][0].legend(loc="upper left", bbox_to_anchor=(0, 0.88), frameon=False, fontsize=8.5)
+    axes[0][0].legend(loc="upper left", bbox_to_anchor=(0, 0.82), frameon=False, fontsize=8.5)
     fig.tight_layout()
     fig.savefig(out, facecolor="white")
     print(f"Wrote {out}")
