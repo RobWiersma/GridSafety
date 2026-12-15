@@ -198,14 +198,15 @@ public static partial class Endpoints
     }
 
     private static async Task<Ok<IReadOnlyList<DroneState>>> ListDrones(IGridRepository repo, CancellationToken ct) =>
-        TypedResults.Ok(DroneState.Settled(await repo.ListDronesAsync(ct), await repo.ListMissionsAsync(200, ct)));
+        TypedResults.Ok(await DroneState.ListSettledAsync(repo, ct));
 
     private static async Task<Ok<OpsStats>> Stats(IGridRepository repo, TimeProvider clock, CancellationToken ct)
     {
-        var missions = await repo.ListMissionsAsync(500, ct);
-        var findings = await ListSettledFindingsAsync(repo, clock.GetUtcNow(), ct);
-        var drones = DroneState.Settled(await repo.ListDronesAsync(ct), missions);
-        return TypedResults.Ok(OpsStats.Compute(missions, findings, drones, clock.GetUtcNow()));
+        var now = clock.GetUtcNow();
+        var missions = await repo.ListMissionsSinceAsync(now - OpsStats.MissionWindow, ct);
+        var findings = await ListSettledFindingsAsync(repo, now, ct);
+        var drones = await DroneState.ListSettledAsync(repo, ct);
+        return TypedResults.Ok(OpsStats.Compute(missions, findings, drones, now));
     }
 
     private static async Task<Ok<IEnumerable<MissionView>>> ListMissions(IGridRepository repo, ICircuitCatalog circuits, CancellationToken ct) =>

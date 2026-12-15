@@ -199,7 +199,7 @@ public static partial class Endpoints
         var now = clock.GetUtcNow();
         var catalog = await resources.GetAsync(ct);
         var missions = await repo.ListMissionsAsync(1000, ct);
-        var live = DroneState.Settled(await repo.ListDronesAsync(ct), missions).ToDictionary(d => d.DroneId, StringComparer.OrdinalIgnoreCase);
+        var live = (await DroneState.ListSettledAsync(repo, ct)).ToDictionary(d => d.DroneId, StringComparer.OrdinalIgnoreCase);
 
         var drones = catalog.Drones.Select(d =>
         {
@@ -426,7 +426,7 @@ public static partial class Endpoints
     }
 
     private static async Task<Mission?> ActiveMissionAsync(IGridRepository repo, string droneId, CancellationToken ct) =>
-        (await repo.ListMissionsAsync(200, ct)).FirstOrDefault(m => m.DroneId.Equals(droneId, StringComparison.OrdinalIgnoreCase) && !Mission.Workflow.IsTerminal(m.Status));
+        (await repo.ListMissionsAsync(1000, ct)).FirstOrDefault(m => m.DroneId.Equals(droneId, StringComparison.OrdinalIgnoreCase) && !Mission.Workflow.IsTerminal(m.Status));
 
     /// <summary>Open work orders that resolve to <paramref name="crewId"/> today but to nobody after the edit.</summary>
     private static async Task<int> OrphanedWorkOrdersAsync(IGridRepository repo, IReadOnlyList<Crew> before, IReadOnlyList<Crew> after, string crewId, CancellationToken ct) =>

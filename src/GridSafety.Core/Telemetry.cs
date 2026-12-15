@@ -42,7 +42,7 @@ public sealed class DroneState
     };
 
     /// <summary>
-    /// The drones as they really are: one still marked flying whose mission has ended (or is too old to be in
+    /// The drones as they really are: one still marked flying whose mission has ended (or isn't in
     /// <paramref name="missions"/>) is shown landed. Covers a "landed" message whose update was lost to a telemetry
     /// batch saved at the same moment.
     /// </summary>
@@ -50,6 +50,18 @@ public sealed class DroneState
     {
         var flying = missions.Where(m => !Mission.Workflow.IsTerminal(m.Status)).Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
         return [.. drones.Select(d => d.Status == DroneStatus.Flying && (d.MissionId is null || !flying.Contains(d.MissionId)) ? d.Landed() : d)];
+    }
+
+    /// <summary>
+    /// Every drone, settled against the missions the flying ones are on. Those are read by id: judging by a list of the
+    /// newest missions showed every drone past the end of that list as landed (the stress test had 1,000 flying).
+    /// </summary>
+    public static async Task<IReadOnlyList<DroneState>> ListSettledAsync(IGridRepository repo, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(repo);
+        var drones = await repo.ListDronesAsync(ct);
+        var ids = drones.Where(d => d.Status == DroneStatus.Flying).Select(d => d.MissionId).OfType<string>().ToList();
+        return Settled(drones, ids.Count == 0 ? [] : await repo.GetMissionsAsync(ids, ct));
     }
 }
 

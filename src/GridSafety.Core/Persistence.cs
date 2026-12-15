@@ -10,10 +10,16 @@ public interface IGridRepository
 {
     Task<Mission?> GetMissionAsync(string id, CancellationToken ct = default);
     Task<IReadOnlyList<Mission>> ListMissionsAsync(int limit = 100, CancellationToken ct = default);
+    /// <summary>Every mission created at or after <paramref name="since"/>, newest first, however many there are.</summary>
+    Task<IReadOnlyList<Mission>> ListMissionsSinceAsync(DateTimeOffset since, CancellationToken ct = default);
+    /// <summary>These missions, in no particular order; ids that don't exist are left out.</summary>
+    Task<IReadOnlyList<Mission>> GetMissionsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default);
     Task SaveMissionAsync(Mission mission, CancellationToken ct = default);
 
     Task<Finding?> GetFindingAsync(string id, CancellationToken ct = default);
     Task<IReadOnlyList<Finding>> ListFindingsAsync(int limit = 500, CancellationToken ct = default);
+    /// <summary>These findings, in no particular order; ids that don't exist are left out.</summary>
+    Task<IReadOnlyList<Finding>> GetFindingsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default);
     Task SaveFindingAsync(Finding finding, CancellationToken ct = default);
 
     /// <param name="expiresAt">When the points may be deleted, if sooner than the usual retention (load-test flights).</param>
@@ -55,6 +61,12 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
     public async Task<IReadOnlyList<Mission>> ListMissionsAsync(int limit = 100, CancellationToken ct = default) =>
         [.. (await ListKeyedAsync<Mission>("MISSION", limit, ct)).OrderByDescending(m => m.CreatedAt).Take(limit)];
 
+    public async Task<IReadOnlyList<Mission>> ListMissionsSinceAsync(DateTimeOffset since, CancellationToken ct = default) =>
+        [.. (await ListKeyedAsync<Mission>("MISSION", int.MaxValue, ct, since.ToUniversalTime().ToString("O", Inv))).OrderByDescending(m => m.CreatedAt)];
+
+    public async Task<IReadOnlyList<Mission>> GetMissionsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
+        await BatchGetDocsAsync<Mission>(MetaKeys("MISSION", ids), ct);
+
     public Task SaveMissionAsync(Mission m, CancellationToken ct = default) =>
         PutVersionedAsync(m.Id, m.Version, v => m.Version = v, () => new Dictionary<string, AttributeValue>
         {
@@ -72,6 +84,9 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
 
     public async Task<IReadOnlyList<Finding>> ListFindingsAsync(int limit = 500, CancellationToken ct = default) =>
         await QueryIndexAsync<Finding>("FINDING", limit, ct);
+
+    public async Task<IReadOnlyList<Finding>> GetFindingsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
+        await BatchGetDocsAsync<Finding>(MetaKeys("FINDING", ids), ct);
 
     public Task SaveFindingAsync(Finding f, CancellationToken ct = default) =>
         PutVersionedAsync(f.Id, f.Version, v => f.Version = v, () => new()
@@ -179,12 +194,15 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
     /// <summary>
     /// Up to <paramref name="limit"/> items listed under <paramref name="key"/>, newest index sort key first from each
     /// index: their keys from GSI2 (and, for items not rewritten since the move, GSI1), then the items themselves.
+    /// With <paramref name="from"/>, only items whose index sort key is at or after it.
     /// </summary>
-    private async Task<List<T>> ListKeyedAsync<T>(string key, int limit, CancellationToken ct)
+    private async Task<List<T>> ListKeyedAsync<T>(string key, int limit, CancellationToken ct, string? from = null)
     {
         var keys = new Dictionary<string, Dictionary<string, AttributeValue>>(StringComparer.Ordinal);
-        foreach (var (index, pk) in new[] { ("GSI2", "GSI2PK"), ("GSI1", "GSI1PK") })
+        foreach (var (index, pk, sk) in new[] { ("GSI2", "GSI2PK", "GSI2SK"), ("GSI1", "GSI1PK", "GSI1SK") })
         {
+            var values = new Dictionary<string, AttributeValue> { [":pk"] = S(key) };
+            if (from is not null) values[":from"] = S(from);
             var found = 0;
             Dictionary<string, AttributeValue>? start = null;
             do
@@ -196,8 +214,8 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
                     {
                         TableName = tableName,
                         IndexName = index,
-                        KeyConditionExpression = $"{pk} = :pk",
-                        ExpressionAttributeValues = new() { [":pk"] = S(key) },
+                        KeyConditionExpression = from is null ? $"{pk} = :pk" : $"{pk} = :pk AND {sk} >= :from",
+                        ExpressionAttributeValues = values,
                         ProjectionExpression = "PK, SK",
                         ScanIndexForward = false, // newest first
                         Limit = Math.Min(1000, limit - found),
@@ -220,6 +238,10 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
         }
         return await BatchGetDocsAsync<T>(keys.Values, ct);
     }
+
+    private static IEnumerable<Dictionary<string, AttributeValue>> MetaKeys(string entity, IEnumerable<string> ids) =>
+        // BatchGetItem refuses a request that names the same key twice.
+        ids.Distinct(StringComparer.Ordinal).Select(id => new Dictionary<string, AttributeValue> { ["PK"] = S($"{entity}#{id}"), ["SK"] = S("META") });
 
     private async Task<List<T>> BatchGetDocsAsync<T>(IEnumerable<Dictionary<string, AttributeValue>> keys, CancellationToken ct)
     {
@@ -347,12 +369,21 @@ public sealed class InMemoryGridRepository : IGridRepository
     public Task<IReadOnlyList<Mission>> ListMissionsAsync(int limit = 100, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<Mission>>(All<Mission>(_missions).OrderByDescending(m => m.CreatedAt).Take(limit).ToList());
 
+    public Task<IReadOnlyList<Mission>> ListMissionsSinceAsync(DateTimeOffset since, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<Mission>>(All<Mission>(_missions).Where(m => m.CreatedAt >= since).OrderByDescending(m => m.CreatedAt).ToList());
+
+    public Task<IReadOnlyList<Mission>> GetMissionsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<Mission>>([.. ids.Distinct().Select(id => Get<Mission>(_missions, id)).OfType<Mission>()]);
+
     public Task SaveMissionAsync(Mission m, CancellationToken ct = default) => SaveVersioned(_missions, m.Id, m.Version, v => m.Version = v, () => m);
 
     public Task<Finding?> GetFindingAsync(string id, CancellationToken ct = default) => Task.FromResult(Get<Finding>(_findings, id));
 
     public Task<IReadOnlyList<Finding>> ListFindingsAsync(int limit = 500, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<Finding>>(All<Finding>(_findings).OrderByDescending(f => f.CreatedAt).Take(limit).ToList());
+
+    public Task<IReadOnlyList<Finding>> GetFindingsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<Finding>>([.. ids.Distinct().Select(id => Get<Finding>(_findings, id)).OfType<Finding>()]);
 
     public Task SaveFindingAsync(Finding f, CancellationToken ct = default) => SaveVersioned(_findings, f.Id, f.Version, v => f.Version = v, () => f);
 

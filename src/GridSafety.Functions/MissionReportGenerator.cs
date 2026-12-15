@@ -32,7 +32,7 @@ public sealed class MissionReportGenerator(
         var mission = await repo.GetMissionAsync(e.EntityId) ?? throw new NotFoundException($"Mission {e.EntityId}");
         var circuit = circuits.Find(mission.CircuitId) ?? throw new NotFoundException($"Circuit {mission.CircuitId}");
         var track = await repo.GetTrackAsync(mission.Id);
-        var findings = (await repo.ListFindingsAsync(1000)).Where(f => f.MissionId == mission.Id).OrderByDescending(f => f.Severity).ToList();
+        var findings = (await FindingsOfAsync(mission)).OrderByDescending(f => f.Severity).ToList();
 
         // Use the aerial photo where one is already cached; otherwise the illustrated close-up.
         var photos = new Dictionary<string, byte[]>();
@@ -63,6 +63,15 @@ public sealed class MissionReportGenerator(
 
         Logger.LogInformation("Report for {MissionId} written to s3://{Bucket}/{Key}", mission.Id, bucket, key);
     }
+
+    /// <summary>
+    /// The mission's own findings, read by id. Reading the whole findings list for every report throttled its index when
+    /// the stress test landed 1,000 drones at once. Only a mission with findings from before ids were kept still needs it.
+    /// </summary>
+    private async Task<IEnumerable<Finding>> FindingsOfAsync(Mission mission) =>
+        mission.FindingIds.Count >= mission.FindingCount
+            ? mission.FindingIds.Count == 0 ? [] : await repo.GetFindingsAsync(mission.FindingIds)
+            : (await repo.ListFindingsAsync(1000)).Where(f => f.MissionId == mission.Id);
 
     /// <summary>S3 object tag on reports of expiring (load-test) missions; the reports bucket deletes them after a day.</summary>
     public const string TemporaryTag = "temporary";

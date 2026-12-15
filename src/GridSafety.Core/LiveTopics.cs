@@ -46,6 +46,8 @@ public sealed class LiveGridRepository(IGridRepository inner, ILiveNotifier live
 {
     public Task<Mission?> GetMissionAsync(string id, CancellationToken ct = default) => inner.GetMissionAsync(id, ct);
     public Task<IReadOnlyList<Mission>> ListMissionsAsync(int limit = 100, CancellationToken ct = default) => inner.ListMissionsAsync(limit, ct);
+    public Task<IReadOnlyList<Mission>> ListMissionsSinceAsync(DateTimeOffset since, CancellationToken ct = default) => inner.ListMissionsSinceAsync(since, ct);
+    public Task<IReadOnlyList<Mission>> GetMissionsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) => inner.GetMissionsAsync(ids, ct);
     public async Task SaveMissionAsync(Mission mission, CancellationToken ct = default)
     {
         await inner.SaveMissionAsync(mission, ct);
@@ -54,6 +56,7 @@ public sealed class LiveGridRepository(IGridRepository inner, ILiveNotifier live
 
     public Task<Finding?> GetFindingAsync(string id, CancellationToken ct = default) => inner.GetFindingAsync(id, ct);
     public Task<IReadOnlyList<Finding>> ListFindingsAsync(int limit = 500, CancellationToken ct = default) => inner.ListFindingsAsync(limit, ct);
+    public Task<IReadOnlyList<Finding>> GetFindingsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) => inner.GetFindingsAsync(ids, ct);
     public async Task SaveFindingAsync(Finding finding, CancellationToken ct = default)
     {
         await inner.SaveFindingAsync(finding, ct);

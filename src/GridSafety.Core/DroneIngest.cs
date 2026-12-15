@@ -163,7 +163,11 @@ public sealed class DroneIngestService(IGridRepository repo, ICircuitCatalog cir
             TriageDueAt = TriageSla.WindowFor(severity) is { } window ? now + window : null,
         };
         await repo.SaveFindingAsync(finding, ct);
-        await UpdateMissionAsync(msg.MissionId, m => m.FindingCount++, ct);
+        await UpdateMissionAsync(msg.MissionId, m =>
+        {
+            m.FindingCount++;
+            m.FindingIds.Add(finding.Id);
+        }, ct);
         return new IngestResult(0, [], finding.Id);
     }
 

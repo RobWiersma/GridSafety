@@ -50,6 +50,11 @@ public sealed class Mission
     public double DistanceFlownMeters { get; set; }
     public List<string> StructuresInspected { get; init; } = [];
     public int FindingCount { get; set; }
+    /// <summary>
+    /// The findings this flight reported, so its report can read just those. Shorter than <see cref="FindingCount"/> on
+    /// missions with findings from before the ids were kept.
+    /// </summary>
+    public List<string> FindingIds { get; init; } = [];
     public List<DroneAlert> RecentAlerts { get; init; } = [];
     public string? ReportKey { get; set; }
     /// <summary>When a simulated flight was launched for this mission (demo flights, or "Simulate flight" on a planned one).</summary>

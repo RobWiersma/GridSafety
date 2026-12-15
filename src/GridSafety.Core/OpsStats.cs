@@ -10,10 +10,13 @@ public sealed record OpsStats(
     int OverdueTriage,
     double? MedianHoursToTriage)
 {
+    /// <summary>How far back the mission numbers look: pass <see cref="Compute"/> every mission since then.</summary>
+    public static readonly TimeSpan MissionWindow = TimeSpan.FromDays(7);
+
     public static OpsStats Compute(IReadOnlyCollection<Mission> missions, IReadOnlyCollection<Finding> findings, IReadOnlyCollection<DroneState> drones, DateTimeOffset now)
     {
         var open = findings.Where(f => !Finding.Workflow.IsTerminal(f.Status)).ToList();
-        var recent = missions.Where(m => m.CreatedAt >= now.AddDays(-7)).ToList();
+        var recent = missions.Where(m => m.CreatedAt >= now - MissionWindow).ToList();
 
         var triageHours = findings
             .Select(f => f.History.FirstOrDefault(h => h.From == FindingStatus.New) is { } h ? (h.At - f.CreatedAt).TotalHours : (double?)null)
