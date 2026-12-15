@@ -30,12 +30,15 @@ public sealed class DroneState
     public double? RssiDbm { get; set; }
     public DateTimeOffset LastSeen { get; set; }
     public List<AlertKind> ActiveAlerts { get; set; } = [];
+    /// <summary>Set while the drone flies a mission that expires (a load test): the store deletes it after this.</summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
 
     /// <summary>This drone on the ground: idle, stopped, no alerts. Everything else (where and when it was last seen) is kept.</summary>
     public DroneState Landed() => new()
     {
         DroneId = DroneId, Status = DroneStatus.Idle, MissionId = MissionId, CircuitId = CircuitId, Position = Position,
         AltitudeM = 0, BatteryPct = BatteryPct, SpeedMps = 0, RssiDbm = RssiDbm, LastSeen = LastSeen, ActiveAlerts = [],
+        ExpiresAt = ExpiresAt,
     };
 
     /// <summary>

@@ -54,6 +54,11 @@ public sealed class Mission
     public string? ReportKey { get; set; }
     /// <summary>When a simulated flight was launched for this mission (demo flights, or "Simulate flight" on a planned one).</summary>
     public DateTimeOffset? SimulatedAt { get; set; }
+    /// <summary>
+    /// When the store may delete this mission, its telemetry and its report: set on load-test missions so they clean
+    /// themselves up. Null (the default) keeps it.
+    /// </summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
     public List<StatusChange<MissionStatus>> History { get; init; } = [];
     public long Version { get; set; }
 

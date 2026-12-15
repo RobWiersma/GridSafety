@@ -16,7 +16,8 @@ public interface IGridRepository
     Task<IReadOnlyList<Finding>> ListFindingsAsync(int limit = 500, CancellationToken ct = default);
     Task SaveFindingAsync(Finding finding, CancellationToken ct = default);
 
-    Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, CancellationToken ct = default);
+    /// <param name="expiresAt">When the points may be deleted, if sooner than the usual retention (load-test flights).</param>
+    Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, DateTimeOffset? expiresAt = null, CancellationToken ct = default);
     Task<IReadOnlyList<TelemetryPoint>> GetTrackAsync(string missionId, CancellationToken ct = default);
 
     Task<DroneState?> GetDroneAsync(string droneId, CancellationToken ct = default);
@@ -28,14 +29,20 @@ public interface IGridRepository
 /// Single-table design. Aggregates are stored as a JSON "Doc" plus the few attributes we key,
 /// index or filter on.
 ///
-///   Entity      PK                SK              GSI1PK     GSI1SK
-///   Mission     MISSION#{id}      META            MISSION    {createdAt}
-///   Telemetry   MISSION#{id}      TLM#{ts}        -          -          (TTL: ExpiresAt)
-///   Finding     FINDING#{id}      META            FINDING    {createdAt}
-///   Drone       DRONE#{id}        STATE           DRONE      {droneId}
+///   Entity      PK                SK              Index  PK          SK
+///   Mission     MISSION#{id}      META            GSI2   MISSION     {createdAt}     (TTL: ExpiresAt, load tests)
+///   Telemetry   MISSION#{id}      TLM#{ts}        -      -           -               (TTL: ExpiresAt)
+///   Finding     FINDING#{id}      META            GSI1   FINDING     {createdAt}
+///   Drone       DRONE#{id}        STATE           GSI2   DRONE       {droneId}       (TTL: ExpiresAt, load tests)
 ///
 /// One Query on PK=MISSION#{id} with SK begins_with TLM# returns a flight track in order.
 /// The stream is filtered to SK=META, so only mission/finding changes become domain events.
+///
+/// Missions and drones are rewritten on every telemetry message, so they are listed through GSI2, which is KEYS_ONLY: a
+/// write that doesn't change an item's index keys doesn't write to the index at all. (On GSI1, which projects the whole
+/// item, every position update was also an index write, all under one partition key; the stress test found that ceiling
+/// at about 1,000 writes a second.) Listing reads the keys from GSI2, then the items with BatchGetItem. Items written
+/// before the change are still in GSI1 until their next write, so listing reads both.
 /// </summary>
 public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) : IGridRepository
 {
@@ -46,19 +53,19 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
         await GetDocAsync<Mission>($"MISSION#{id}", "META", ct);
 
     public async Task<IReadOnlyList<Mission>> ListMissionsAsync(int limit = 100, CancellationToken ct = default) =>
-        await QueryIndexAsync<Mission>("MISSION", limit, ct);
+        [.. (await ListKeyedAsync<Mission>("MISSION", limit, ct)).OrderByDescending(m => m.CreatedAt).Take(limit)];
 
     public Task SaveMissionAsync(Mission m, CancellationToken ct = default) =>
-        PutVersionedAsync(m.Id, m.Version, v => m.Version = v, () => new()
+        PutVersionedAsync(m.Id, m.Version, v => m.Version = v, () => new Dictionary<string, AttributeValue>
         {
             ["PK"] = S($"MISSION#{m.Id}"),
             ["SK"] = S("META"),
             ["EntityType"] = S("Mission"),
-            ["GSI1PK"] = S("MISSION"),
-            ["GSI1SK"] = S(m.CreatedAt.ToString("O", Inv)),
+            ["GSI2PK"] = S("MISSION"),
+            ["GSI2SK"] = S(m.CreatedAt.ToString("O", Inv)),
             ["Status"] = S(m.Status.ToString()),
             ["Doc"] = S(JsonSerializer.Serialize(m, Json.Options)),
-        }, ct);
+        }.WithExpiry(m.ExpiresAt), ct);
 
     public async Task<Finding?> GetFindingAsync(string id, CancellationToken ct = default) =>
         await GetDocAsync<Finding>($"FINDING#{id}", "META", ct);
@@ -79,7 +86,7 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
             ["Doc"] = S(JsonSerializer.Serialize(f, Json.Options)),
         }, ct);
 
-    public async Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, CancellationToken ct = default)
+    public async Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, DateTimeOffset? expiresAt = null, CancellationToken ct = default)
     {
         foreach (var chunk in points.Chunk(25))
         {
@@ -89,7 +96,7 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
                 ["SK"] = S($"TLM#{p.Timestamp.UtcDateTime.ToString("O", Inv)}"),
                 ["EntityType"] = S("Telemetry"),
                 ["Doc"] = S(JsonSerializer.Serialize(p, Json.Options)),
-                ["ExpiresAt"] = new AttributeValue { N = (p.Timestamp + TelemetryRetention).ToUnixTimeSeconds().ToString(Inv) },
+                ["ExpiresAt"] = Epoch(Min(p.Timestamp + TelemetryRetention, expiresAt)),
             }))).ToList();
 
             var pending = new Dictionary<string, List<WriteRequest>> { [tableName] = writes };
@@ -126,8 +133,9 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
     public async Task<DroneState?> GetDroneAsync(string droneId, CancellationToken ct = default) =>
         await GetDocAsync<DroneState>($"DRONE#{droneId}", "STATE", ct);
 
+    /// <summary>Every drone, however many: no cap (the stress test found the old one at 200).</summary>
     public async Task<IReadOnlyList<DroneState>> ListDronesAsync(CancellationToken ct = default) =>
-        await QueryIndexAsync<DroneState>("DRONE", 200, ct);
+        [.. (await ListKeyedAsync<DroneState>("DRONE", int.MaxValue, ct)).OrderBy(d => d.DroneId, StringComparer.Ordinal)];
 
     public async Task SaveDroneAsync(DroneState d, CancellationToken ct = default)
     {
@@ -137,16 +145,16 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
             await db.PutItemAsync(new PutItemRequest
             {
                 TableName = tableName,
-                Item = new()
+                Item = new Dictionary<string, AttributeValue>
                 {
                     ["PK"] = S($"DRONE#{d.DroneId}"),
                     ["SK"] = S("STATE"),
                     ["EntityType"] = S("Drone"),
-                    ["GSI1PK"] = S("DRONE"),
-                    ["GSI1SK"] = S(d.DroneId),
+                    ["GSI2PK"] = S("DRONE"),
+                    ["GSI2SK"] = S(d.DroneId),
                     ["LastSeen"] = S(d.LastSeen.UtcDateTime.ToString("O", Inv)),
                     ["Doc"] = S(JsonSerializer.Serialize(d, Json.Options)),
-                },
+                }.WithExpiry(d.ExpiresAt),
                 ConditionExpression = "attribute_not_exists(LastSeen) OR LastSeen <= :ts",
                 ExpressionAttributeValues = new() { [":ts"] = S(d.LastSeen.UtcDateTime.ToString("O", Inv)) },
             }, ct);
@@ -167,6 +175,63 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
         }, ct);
         return res.Item is { Count: > 0 } item ? JsonSerializer.Deserialize<T>(item["Doc"].S, Json.Options) : null;
     }
+
+    /// <summary>
+    /// Up to <paramref name="limit"/> items listed under <paramref name="key"/>, newest index sort key first from each
+    /// index: their keys from GSI2 (and, for items not rewritten since the move, GSI1), then the items themselves.
+    /// </summary>
+    private async Task<List<T>> ListKeyedAsync<T>(string key, int limit, CancellationToken ct)
+    {
+        var keys = new Dictionary<string, Dictionary<string, AttributeValue>>(StringComparer.Ordinal);
+        foreach (var (index, pk) in new[] { ("GSI2", "GSI2PK"), ("GSI1", "GSI1PK") })
+        {
+            var found = 0;
+            Dictionary<string, AttributeValue>? start = null;
+            do
+            {
+                var res = await db.QueryAsync(new QueryRequest
+                {
+                    TableName = tableName,
+                    IndexName = index,
+                    KeyConditionExpression = $"{pk} = :pk",
+                    ExpressionAttributeValues = new() { [":pk"] = S(key) },
+                    ProjectionExpression = "PK, SK",
+                    ScanIndexForward = false, // newest first
+                    Limit = Math.Min(1000, limit - found),
+                    ExclusiveStartKey = start,
+                }, ct);
+                foreach (var i in res.Items ?? [])
+                {
+                    keys[i["PK"].S] = new() { ["PK"] = i["PK"], ["SK"] = i["SK"] };
+                    found++;
+                }
+                start = res.LastEvaluatedKey is { Count: > 0 } ? res.LastEvaluatedKey : null;
+            } while (start is not null && found < limit);
+        }
+        return await BatchGetDocsAsync<T>(keys.Values, ct);
+    }
+
+    private async Task<List<T>> BatchGetDocsAsync<T>(IEnumerable<Dictionary<string, AttributeValue>> keys, CancellationToken ct)
+    {
+        var results = new List<T>();
+        foreach (var chunk in keys.Chunk(100))
+        {
+            var pending = new Dictionary<string, KeysAndAttributes> { [tableName] = new() { Keys = [.. chunk], ProjectionExpression = "Doc" } };
+            for (var attempt = 0; pending.Count > 0; attempt++)
+            {
+                if (attempt > 0) await Task.Delay(TimeSpan.FromMilliseconds(50 * Math.Pow(2, Math.Min(attempt, 6))), ct);
+                var res = await db.BatchGetItemAsync(new BatchGetItemRequest { RequestItems = pending }, ct);
+                if (res.Responses?.TryGetValue(tableName, out var items) == true)
+                    results.AddRange(items.Select(i => JsonSerializer.Deserialize<T>(i["Doc"].S, Json.Options)!));
+                pending = res.UnprocessedKeys is { Count: > 0 } left ? left : [];
+                if (attempt > 8) throw new InvalidOperationException("DynamoDB kept throttling a batch read.");
+            }
+        }
+        return results;
+    }
+
+    private static DateTimeOffset? Min(DateTimeOffset a, DateTimeOffset? b) => b is { } x && x < a ? x : a;
+    internal static AttributeValue Epoch(DateTimeOffset? t) => new() { N = t!.Value.ToUnixTimeSeconds().ToString(Inv) };
 
     private async Task<IReadOnlyList<T>> QueryIndexAsync<T>(string gsiPk, int limit, CancellationToken ct)
     {
@@ -236,6 +301,7 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
                 [
                     new("PK", ScalarAttributeType.S), new("SK", ScalarAttributeType.S),
                     new("GSI1PK", ScalarAttributeType.S), new("GSI1SK", ScalarAttributeType.S),
+                    new("GSI2PK", ScalarAttributeType.S), new("GSI2SK", ScalarAttributeType.S),
                 ],
                 KeySchema = [new("PK", KeyType.HASH), new("SK", KeyType.RANGE)],
                 GlobalSecondaryIndexes =
@@ -245,6 +311,12 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
                         IndexName = "GSI1",
                         KeySchema = [new("GSI1PK", KeyType.HASH), new("GSI1SK", KeyType.RANGE)],
                         Projection = new Projection { ProjectionType = ProjectionType.ALL },
+                    },
+                    new GlobalSecondaryIndex
+                    {
+                        IndexName = "GSI2",
+                        KeySchema = [new("GSI2PK", KeyType.HASH), new("GSI2SK", KeyType.RANGE)],
+                        Projection = new Projection { ProjectionType = ProjectionType.KEYS_ONLY },
                     },
                 ],
             }, ct);
@@ -274,7 +346,7 @@ public sealed class InMemoryGridRepository : IGridRepository
 
     public Task SaveFindingAsync(Finding f, CancellationToken ct = default) => SaveVersioned(_findings, f.Id, f.Version, v => f.Version = v, () => f);
 
-    public Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, CancellationToken ct = default)
+    public Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, DateTimeOffset? expiresAt = null, CancellationToken ct = default)
     {
         var track = _tracks.GetOrAdd(missionId, _ => []);
         lock (track)
@@ -327,4 +399,14 @@ public sealed class InMemoryGridRepository : IGridRepository
         store.Values.Select(v => JsonSerializer.Deserialize<T>(v, Json.Options)!);
 
     private static string Ser<T>(T value) => JsonSerializer.Serialize(value, Json.Options);
+}
+
+internal static class ItemExpiry
+{
+    /// <summary>Adds the TTL attribute when the entity has an expiry (load-test missions and drones); DynamoDB deletes it after.</summary>
+    public static Dictionary<string, AttributeValue> WithExpiry(this Dictionary<string, AttributeValue> item, DateTimeOffset? expiresAt)
+    {
+        if (expiresAt is not null) item["ExpiresAt"] = DynamoGridRepository.Epoch(expiresAt);
+        return item;
+    }
 }

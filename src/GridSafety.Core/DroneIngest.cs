@@ -44,19 +44,20 @@ public sealed class DroneIngestService(IGridRepository repo, ICircuitCatalog cir
 
         return msg.Kind switch
         {
-            MessageKinds.Telemetry => await TelemetryAsync(msg, circuit, ct),
+            MessageKinds.Telemetry => await TelemetryAsync(msg, mission, circuit, ct),
             MessageKinds.Finding => await FindingAsync(msg, circuit, ct),
             MessageKinds.Landed => await LandedAsync(msg, ct),
             _ => throw new ArgumentException($"Unknown message kind '{msg.Kind}'"),
         };
     }
 
-    private async Task<IngestResult> TelemetryAsync(DroneMessage msg, Circuit circuit, CancellationToken ct)
+    private async Task<IngestResult> TelemetryAsync(DroneMessage msg, Mission mission, Circuit circuit, CancellationToken ct)
     {
         var points = (msg.Points ?? []).OrderBy(p => p.Timestamp).ToList();
         if (points.Count == 0) return new IngestResult(0, [], null);
 
-        await repo.AppendTelemetryAsync(msg.MissionId, points, ct);
+        // A load-test mission expires (Mission.ExpiresAt); its telemetry and the drone's map position go with it.
+        await repo.AppendTelemetryAsync(msg.MissionId, points, mission.ExpiresAt, ct);
 
         var drone = await repo.GetDroneAsync(msg.DroneId, ct) ?? new DroneState { DroneId = msg.DroneId };
         var previouslyActive = drone.MissionId == msg.MissionId ? drone.ActiveAlerts.ToList() : [];
@@ -83,6 +84,7 @@ public sealed class DroneIngestService(IGridRepository repo, ICircuitCatalog cir
             drone.RssiDbm = last.RssiDbm;
             drone.LastSeen = last.Timestamp;
             drone.ActiveAlerts = active;
+            drone.ExpiresAt = mission.ExpiresAt;
             await repo.SaveDroneAsync(drone, ct);
             savedFlying = true;
         }

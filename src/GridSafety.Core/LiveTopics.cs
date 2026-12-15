@@ -61,8 +61,8 @@ public sealed class LiveGridRepository(IGridRepository inner, ILiveNotifier live
     }
 
     // Telemetry points are never pushed on their own: the drone state saved with them is.
-    public Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, CancellationToken ct = default) =>
-        inner.AppendTelemetryAsync(missionId, points, ct);
+    public Task AppendTelemetryAsync(string missionId, IReadOnlyList<TelemetryPoint> points, DateTimeOffset? expiresAt = null, CancellationToken ct = default) =>
+        inner.AppendTelemetryAsync(missionId, points, expiresAt, ct);
     public Task<IReadOnlyList<TelemetryPoint>> GetTrackAsync(string missionId, CancellationToken ct = default) => inner.GetTrackAsync(missionId, ct);
 
     public Task<DroneState?> GetDroneAsync(string droneId, CancellationToken ct = default) => inner.GetDroneAsync(droneId, ct);

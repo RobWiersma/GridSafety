@@ -50,7 +50,7 @@ flowchart LR
 - **Secure by default:** Cognito roles enforced by the API, a separate read-only guest API with names removed, device identity taken from the MQTT topic, least-privilege IAM per function.
 - **Costs cents a month:** pay-per-use services only, and nothing runs until someone clicks, so an idle deployment costs next to nothing. Ten CloudWatch alarms (the free tier) watch every failure path.
 - **Stress-tested on AWS until it broke:** up to 1,000 simulated drones flying at once through IoT Core. On AWS's default of 10 concurrent Lambdas the map fell behind from 50 drones; with 1,000 Lambdas it kept up to 250 drones and broke at 500 on one hot DynamoDB index key. ([Stress test](#stress-test))
-- **Tested and shipped continuously:** 254 .NET tests plus frontend tests on every push, then deploy and a smoke test against the live site.
+- **Tested and shipped continuously:** 256 .NET tests plus frontend tests on every push, then deploy and a smoke test against the live site.
 
 **Contents:** [Scope](#project-scope-a-saas-proof-of-concept) · [What it does](#what-it-does) · [Architecture](#architecture) · [Stress test](#stress-test) · [Design decisions](#design-decisions) · [Run it locally](#run-it-locally-no-aws-account-needed) · [Deploy](#deploy-to-aws) · [Why I built this](#why-i-built-this)
 
@@ -253,7 +253,7 @@ Here is a real one from the live demo: a supervisor triages a finding, the chang
 | `tools/GridSafety.Simulator` | A drone that flies a circuit, with scripted incidents, posting to the local API or publishing to IoT Core; `--swarm` flies many at once for the [stress test](#stress-test) |
 | `web/` | React ops console: live map, findings, missions, schedule, resources and reports |
 | `infra/` | AWS CDK app in C# (~100 resources) |
-| `tests/GridSafety.Tests` | xUnit tests covering domain, ingest, events, SLA, paging, reports, OSM import, flight legs, scheduling, costs, staffing, live push and HTTP/RBAC (254 tests) |
+| `tests/GridSafety.Tests` | xUnit tests covering domain, ingest, events, SLA, paging, reports, OSM import, flight legs, scheduling, costs, staffing, live push and HTTP/RBAC (256 tests) |
 
 ## Stress test
 

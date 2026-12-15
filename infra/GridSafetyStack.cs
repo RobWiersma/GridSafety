@@ -114,6 +114,15 @@ public sealed class GridSafetyStack : Stack
             PartitionKey = new DynamoAttribute { Name = "GSI1PK", Type = AttributeType.STRING },
             SortKey = new DynamoAttribute { Name = "GSI1SK", Type = AttributeType.STRING },
         });
+        // Lists missions and drones. Keys only, so a telemetry message that rewrites a mission or a drone's position
+        // doesn't write to it; on GSI1 every one did, under a single key (see the README's stress test).
+        table.AddGlobalSecondaryIndex(new GlobalSecondaryIndexProps
+        {
+            IndexName = "GSI2",
+            PartitionKey = new DynamoAttribute { Name = "GSI2PK", Type = AttributeType.STRING },
+            SortKey = new DynamoAttribute { Name = "GSI2SK", Type = AttributeType.STRING },
+            ProjectionType = ProjectionType.KEYS_ONLY,
+        });
 
         var reports = new Bucket(this, "Reports", new BucketProps
         {
@@ -129,6 +138,12 @@ public sealed class GridSafetyStack : Stack
                 new LifecycleRule
                 {
                     Transitions = new ITransition[] { new Transition { StorageClass = Amazon.CDK.AWS.S3.StorageClass.INFREQUENT_ACCESS, TransitionAfter = Duration.Days(90) } },
+                },
+                // Except load-test flights' reports, tagged by the report generator: gone a day later, like the flight.
+                new LifecycleRule
+                {
+                    TagFilters = new Dictionary<string, object> { ["temporary"] = "true" },
+                    Expiration = Duration.Days(1),
                 },
             },
         });
@@ -383,12 +398,21 @@ public sealed class GridSafetyStack : Stack
                         ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION#*" } },
                     },
                 }),
-                // dynamodb:LeadingKeys doesn't match an index query, so listing missions on GSI1 can't be narrowed to
+                // dynamodb:LeadingKeys doesn't match an index query, so listing missions on GSI1 or GSI2 can't be narrowed to
                 // GSI1PK = MISSION. It's read-only, and the same list is public through the guest API.
                 new PolicyStatement(new PolicyStatementProps
                 {
                     Actions = new[] { "dynamodb:Query" },
-                    Resources = new[] { $"{table.TableArn}/index/GSI1" },
+                    Resources = new[] { $"{table.TableArn}/index/GSI1", $"{table.TableArn}/index/GSI2" },
+                }),
+                new PolicyStatement(new PolicyStatementProps
+                {
+                    Actions = new[] { "dynamodb:BatchGetItem" },
+                    Resources = new[] { table.TableArn },
+                    Conditions = new Dictionary<string, object>
+                    {
+                        ["ForAllValues:StringLike"] = new Dictionary<string, object> { ["dynamodb:LeadingKeys"] = new[] { "MISSION#*" } },
+                    },
                 }),
                 new PolicyStatement(new PolicyStatementProps
                 {

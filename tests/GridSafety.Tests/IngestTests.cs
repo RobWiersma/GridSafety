@@ -51,6 +51,29 @@ public class DroneIngestTests
     }
 
     [Fact]
+    public async Task An_expiring_mission_passes_its_expiry_to_the_drone_and_keeps_it_when_landed()
+    {
+        var fx = new Fixture();
+        var expires = DateTimeOffset.UtcNow.AddDays(1);
+        var m = (await fx.Repo.GetMissionAsync(fx.Mission.Id))!;
+        m.ExpiresAt = expires;
+        await fx.Repo.SaveMissionAsync(m);
+
+        await fx.Telemetry(P(0, 0));
+        var drone = (await fx.Repo.GetDroneAsync("DRN-1"))!;
+        Assert.Equal(expires, drone.ExpiresAt);
+        Assert.Equal(expires, drone.Landed().ExpiresAt);
+    }
+
+    [Fact]
+    public async Task A_kept_mission_leaves_the_drone_without_an_expiry()
+    {
+        var fx = new Fixture();
+        await fx.Telemetry(P(0, 0));
+        Assert.Null((await fx.Repo.GetDroneAsync("DRN-1"))!.ExpiresAt);
+    }
+
+    [Fact]
     public async Task Alerts_publish_once_per_onset()
     {
         var fx = new Fixture();

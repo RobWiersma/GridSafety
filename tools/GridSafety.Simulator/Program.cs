@@ -40,6 +40,7 @@ if (opts.Help)
           --table <name>     The stack's TableName output (with --aws)
           --site <url>       The live site, e.g. https://gridsafety.example.com (with --aws)
           --drain-seconds <s> Keep measuring after landing (default 60 on AWS, 5 locally)
+          --keep             On AWS, keep the load-test flights (by default they delete themselves a day later)
           --out <dir>        Where to write the results (default artifacts/stress/<time>)
           --clear-drones <n> After a run: remove LOAD-001..n from the map (their missions stay). With --aws and --table
           --clear-missions   Delete every LOAD-* mission for good, with its telemetry and S3 report. With --aws, --table

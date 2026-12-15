@@ -66,7 +66,9 @@ internal static class Swarm
         var clock = Stopwatch.StartNew();
         var stats = new RunStats(clock);
 
-        await using IPlanAndSend link = opts.Aws ? await AwsLink.CreateAsync(table!, stats, clock) : new LocalLink(opts.Api, stats, clock);
+        // On AWS the load-test flights delete themselves a day later (DynamoDB TTL, S3 lifecycle); --keep keeps them.
+        DateTimeOffset? expiresAt = args.Contains("--keep") ? null : DateTimeOffset.UtcNow.AddDays(1);
+        await using IPlanAndSend link = opts.Aws ? await AwsLink.CreateAsync(table!, expiresAt, stats, clock) : new LocalLink(opts.Api, stats, clock);
         using var reader = new HttpClient { BaseAddress = new Uri(site + "/"), Timeout = TimeSpan.FromSeconds(30) };
         reader.DefaultRequestHeaders.UserAgent.ParseAdd("GridSafety-demo/1.0 (load test)");
 
@@ -223,28 +225,9 @@ internal static class Swarm
         using var db = new AmazonDynamoDBClient();
         using var s3 = new AmazonS3Client();
 
-        var missions = new List<(string Pk, string? Report)>();
-        var kept = 0;
-        Dictionary<string, AttributeValue>? start = null;
-        do
-        {
-            var page = await db.QueryAsync(new QueryRequest
-            {
-                TableName = table,
-                IndexName = "GSI1",
-                KeyConditionExpression = "GSI1PK = :p",
-                ExpressionAttributeValues = new() { [":p"] = S("MISSION") },
-                ProjectionExpression = "PK, Doc",
-                ExclusiveStartKey = start,
-            });
-            foreach (var item in page.Items ?? [])
-            {
-                var doc = JsonSerializer.Deserialize<Mission>(item["Doc"].S, Json.Options)!;
-                if (doc.DroneId.StartsWith(prefix, StringComparison.Ordinal)) missions.Add((item["PK"].S, doc.ReportKey));
-                else kept++;
-            }
-            start = page.LastEvaluatedKey is { Count: > 0 } ? page.LastEvaluatedKey : null;
-        } while (start is not null);
+        var all = await new DynamoGridRepository(db, table).ListMissionsAsync(int.MaxValue);
+        var missions = all.Where(m => m.DroneId.StartsWith(prefix, StringComparison.Ordinal)).Select(m => (Pk: $"MISSION#{m.Id}", Report: m.ReportKey)).ToList();
+        var kept = all.Count - missions.Count;
 
         Console.WriteLine($"{missions.Count} missions flown by {prefix}* drones ({missions.Count(m => m.Report is not null)} with a report); {kept} other missions stay.");
         if (dryRun || missions.Count == 0) return 0;
@@ -387,14 +370,14 @@ internal static class Swarm
     /// AWS: writes each drone's mission to the table (like the API would, minus the fleet checks) and publishes telemetry
     /// to IoT Core over HTTPS, like a real drone. Uses the default AWS credentials (set AWS_PROFILE).
     /// </summary>
-    private sealed class AwsLink(AmazonIotDataClient data, AmazonDynamoDBClient db, DynamoGridRepository repo, RunStats stats) : IPlanAndSend
+    private sealed class AwsLink(AmazonIotDataClient data, AmazonDynamoDBClient db, DynamoGridRepository repo, DateTimeOffset? expiresAt, RunStats stats) : IPlanAndSend
     {
-        public static async Task<AwsLink> CreateAsync(string table, RunStats stats, Stopwatch clock)
+        public static async Task<AwsLink> CreateAsync(string table, DateTimeOffset? expiresAt, RunStats stats, Stopwatch clock)
         {
             using var iot = new AmazonIoTClient();
             var endpoint = await iot.DescribeEndpointAsync(new DescribeEndpointRequest { EndpointType = "iot:Data-ATS" });
             var db = new AmazonDynamoDBClient();
-            return new AwsLink(new AmazonIotDataClient($"https://{endpoint.EndpointAddress}"), db, new DynamoGridRepository(db, table), stats);
+            return new AwsLink(new AmazonIotDataClient($"https://{endpoint.EndpointAddress}"), db, new DynamoGridRepository(db, table), expiresAt, stats);
         }
 
         public async Task<string?> PlanAsync(Circuit circuit, string droneId)
@@ -402,6 +385,8 @@ internal static class Swarm
             try
             {
                 var mission = Mission.PlanOuting(circuit, [1], droneId, "Load Test", "load test", DateTimeOffset.UtcNow)[0];
+                // The flight, its telemetry, the drone's map position and its report all delete themselves after this.
+                mission.ExpiresAt = expiresAt;
                 await repo.SaveMissionAsync(mission);
                 return mission.Id;
             }

@@ -49,6 +49,8 @@ public sealed class MissionReportGenerator(
             Key = key,
             ContentType = "text/html; charset=utf-8",
             ContentBody = Render(mission, circuit, track, findings, clock.GetUtcNow(), photos),
+            // A load-test mission expires; the bucket's lifecycle rule deletes reports tagged like this a day later.
+            TagSet = mission.ExpiresAt is null ? null : [new Tag { Key = TemporaryTag, Value = "true" }],
         });
 
         for (var attempt = 1; ; attempt++)
@@ -61,6 +63,9 @@ public sealed class MissionReportGenerator(
 
         Logger.LogInformation("Report for {MissionId} written to s3://{Bucket}/{Key}", mission.Id, bucket, key);
     }
+
+    /// <summary>S3 object tag on reports of expiring (load-test) missions; the reports bucket deletes them after a day.</summary>
+    public const string TemporaryTag = "temporary";
 
     public static string Render(
         Mission m, Circuit c, IReadOnlyList<TelemetryPoint> track, IReadOnlyList<Finding> findings, DateTimeOffset generatedAt,
