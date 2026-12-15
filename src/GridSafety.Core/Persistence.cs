@@ -189,17 +189,27 @@ public sealed class DynamoGridRepository(IAmazonDynamoDB db, string tableName) :
             Dictionary<string, AttributeValue>? start = null;
             do
             {
-                var res = await db.QueryAsync(new QueryRequest
+                QueryResponse res;
+                try
                 {
-                    TableName = tableName,
-                    IndexName = index,
-                    KeyConditionExpression = $"{pk} = :pk",
-                    ExpressionAttributeValues = new() { [":pk"] = S(key) },
-                    ProjectionExpression = "PK, SK",
-                    ScanIndexForward = false, // newest first
-                    Limit = Math.Min(1000, limit - found),
-                    ExclusiveStartKey = start,
-                }, ct);
+                    res = await db.QueryAsync(new QueryRequest
+                    {
+                        TableName = tableName,
+                        IndexName = index,
+                        KeyConditionExpression = $"{pk} = :pk",
+                        ExpressionAttributeValues = new() { [":pk"] = S(key) },
+                        ProjectionExpression = "PK, SK",
+                        ScanIndexForward = false, // newest first
+                        Limit = Math.Min(1000, limit - found),
+                        ExclusiveStartKey = start,
+                    }, ct);
+                }
+                catch (AmazonDynamoDBException ex) when (ex.Message.Contains("backfilling", StringComparison.OrdinalIgnoreCase))
+                {
+                    // A newly added index can't be read until DynamoDB has built it (minutes): list what the other one has
+                    // rather than failing every page that shows missions or drones.
+                    break;
+                }
                 foreach (var i in res.Items ?? [])
                 {
                     keys[i["PK"].S] = new() { ["PK"] = i["PK"], ["SK"] = i["SK"] };
